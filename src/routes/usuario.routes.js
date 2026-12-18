@@ -3,7 +3,7 @@ import { Router } from 'express';
 import { pool } from '../config/db.js';
 
 const router = Router();
-
+const SALT_ROUNDS = 10;
 
 // 1. POST /empresas - Paso 1: Crear una nueva empresa
 router.post('/empresas', async (req, res) => {
