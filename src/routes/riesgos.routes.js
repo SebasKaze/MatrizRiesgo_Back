@@ -1,6 +1,7 @@
 import bcrypt from 'bcrypt';
 import { Router } from 'express';
 import { pool } from '../config/db.js';
+import { buscarEstado } from '../utils/estados.js';
 
 const router = Router();
 
@@ -419,7 +420,12 @@ router.delete('/riesgos/:id', async (req, res) => {
 NOTICIAS ROUTES
 */ 
 
-router.get('/noticias', async (_req, res) => {
+// 1. GET /api/noticias?estado_id=1 - Consultar noticias (todas o de un estado)
+router.get('/noticias', async (req, res) => {
+  const { estado_id } = req.query;
+  if (estado_id && !Number.isInteger(Number(estado_id))) {
+    return res.status(400).json({ error: 'estado_id inválido' });
+  }
   try {
     const query = `
       SELECT 
@@ -429,12 +435,18 @@ router.get('/noticias', async (_req, res) => {
         TO_CHAR(n.fecha, 'YYYY-MM-DD') AS fecha,
         n.texto,
         n.estandar_id,
-        COALESCE(e.codigo_estandar, n.codigo_estandar, 'General') AS codigo_estandar
+        COALESCE(e.codigo_estandar, n.codigo_estandar, 'General') AS codigo_estandar,
+        n.estado_id,
+        es.nombre AS estado_nombre
       FROM noticias n
       LEFT JOIN estandar e ON n.estandar_id = e.id
+      LEFT JOIN estados es ON n.estado_id = es.id
+      WHERE ($1::int IS NULL OR n.estado_id = $1)
       ORDER BY n.fecha DESC, n.id DESC;
     `;
-    const { rows } = await pool.query(query);
+    const { rows } = await pool.query(query, [
+      estado_id ? Number(estado_id) : null,
+    ]);
     return res.status(200).json(rows);
   } catch (error) {
     console.error('Error al obtener noticias:', error);
@@ -443,17 +455,21 @@ router.get('/noticias', async (_req, res) => {
 });
 // 2. POST /api/noticias - Crear noticia (Admin)
 router.post('/noticias', async (req, res) => {
-  const { nombre, area, fecha, texto, estandar_id, codigo_estandar } = req.body;
-  if (!nombre || !area || !fecha || !texto || !codigo_estandar) {
+  const { nombre, area, fecha, texto, estandar_id, codigo_estandar, estado_id } = req.body;
+  if (!nombre || !area || !fecha || !texto || !codigo_estandar || !estado_id) {
     return res.status(400).json({
-      error: 'Todos los campos (nombre, area, fecha, texto y codigo_estandar) son obligatorios',
+      error: 'Todos los campos (nombre, area, fecha, texto, codigo_estandar y estado_id) son obligatorios',
     });
   }
   try {
+    const estado = await buscarEstado(estado_id);
+    if (!estado) {
+      return res.status(400).json({ error: 'El estado de la república seleccionado no existe' });
+    }
     const insertQuery = `
-      INSERT INTO noticias (nombre, area, fecha, texto, estandar_id, codigo_estandar)
-      VALUES ($1, $2, $3, $4, $5, $6)
-      RETURNING id, nombre, area, TO_CHAR(fecha, 'YYYY-MM-DD') AS fecha, texto, estandar_id, codigo_estandar;
+      INSERT INTO noticias (nombre, area, fecha, texto, estandar_id, codigo_estandar, estado_id)
+      VALUES ($1, $2, $3, $4, $5, $6, $7)
+      RETURNING id, nombre, area, TO_CHAR(fecha, 'YYYY-MM-DD') AS fecha, texto, estandar_id, codigo_estandar, estado_id;
     `;
     const { rows } = await pool.query(insertQuery, [
       String(nombre).trim(),
@@ -462,10 +478,11 @@ router.post('/noticias', async (req, res) => {
       String(texto).trim(),
       estandar_id ? Number(estandar_id) : null,
       String(codigo_estandar).trim(),
+      estado.id,
     ]);
     return res.status(201).json({
       mensaje: 'Noticia registrada exitosamente',
-      noticia: rows[0],
+      noticia: { ...rows[0], estado_nombre: estado.nombre },
     });
   } catch (error) {
     console.error('Error al crear noticia:', error);
@@ -475,16 +492,20 @@ router.post('/noticias', async (req, res) => {
 // 3. PUT /api/noticias/:id - Editar noticia (Admin)
 router.put('/noticias/:id', async (req, res) => {
   const noticiaId = Number(req.params.id);
-  const { nombre, area, fecha, texto, estandar_id, codigo_estandar } = req.body;
+  const { nombre, area, fecha, texto, estandar_id, codigo_estandar, estado_id } = req.body;
   if (isNaN(noticiaId) || noticiaId <= 0) {
     return res.status(400).json({ error: 'ID de noticia inválido' });
   }
-  if (!nombre || !area || !fecha || !texto || !codigo_estandar) {
+  if (!nombre || !area || !fecha || !texto || !codigo_estandar || !estado_id) {
     return res.status(400).json({
       error: 'Todos los campos son obligatorios para actualizar la noticia',
     });
   }
   try {
+    const estado = await buscarEstado(estado_id);
+    if (!estado) {
+      return res.status(400).json({ error: 'El estado de la república seleccionado no existe' });
+    }
     const updateQuery = `
       UPDATE noticias
       SET
@@ -493,9 +514,10 @@ router.put('/noticias/:id', async (req, res) => {
         fecha = $3,
         texto = $4,
         estandar_id = $5,
-        codigo_estandar = $6
-      WHERE id = $7
-      RETURNING id, nombre, area, TO_CHAR(fecha, 'YYYY-MM-DD') AS fecha, texto, estandar_id, codigo_estandar;
+        codigo_estandar = $6,
+        estado_id = $7
+      WHERE id = $8
+      RETURNING id, nombre, area, TO_CHAR(fecha, 'YYYY-MM-DD') AS fecha, texto, estandar_id, codigo_estandar, estado_id;
     `;
     const { rows } = await pool.query(updateQuery, [
       String(nombre).trim(),
@@ -504,6 +526,7 @@ router.put('/noticias/:id', async (req, res) => {
       String(texto).trim(),
       estandar_id ? Number(estandar_id) : null,
       String(codigo_estandar).trim(),
+      estado.id,
       noticiaId,
     ]);
     if (rows.length === 0) {
@@ -511,7 +534,7 @@ router.put('/noticias/:id', async (req, res) => {
     }
     return res.status(200).json({
       mensaje: 'Noticia actualizada exitosamente',
-      noticia: rows[0],
+      noticia: { ...rows[0], estado_nombre: estado.nombre },
     });
   } catch (error) {
     console.error('Error al actualizar noticia:', error);

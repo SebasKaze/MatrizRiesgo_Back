@@ -2,26 +2,51 @@
 import { Router } from 'express';
 import { pool } from '../config/db.js';
 import { verificarToken } from '../middleware/verificarToken.js';
+import { esAdmin } from '../middleware/soloAdmin.js';
+import { buscarEstado } from '../utils/estados.js';
 
 
 const router = Router();
 
 
 //1: Guardar la información de la matriz en la tabla "matriz"
-router.post('/matriz/guardar', async (req, res) => {
+// - Admin: puede asignar la matriz a cualquier empresa mediante empresa_id
+// - Empresa: solo puede crear matrices para su propia empresa
+router.post('/matriz/guardar', verificarToken, async (req, res) => {
   const {
     empresa_id,
     identificador,
     version_matriz = 1,
     matriz_origen_id = null,
+    estado_id = null,
   } = req.body;
   if (!empresa_id || !identificador || !String(identificador).trim()) {
     return res.status(400).json({
       message: 'empresa_id e identificador son obligatorios.',
     });
   }
+  if (!esAdmin(req.user) && Number(empresa_id) !== Number(req.user?.empresa_id)) {
+    return res.status(403).json({
+      message: 'Solo un administrador puede asignar matrices a otra empresa.',
+    });
+  }
   const parsedVersion = Number(version_matriz) || 1;
   try {
+    const empresaCheck = await pool.query(
+      'SELECT id FROM empresas WHERE id = $1',
+      [Number(empresa_id)]
+    );
+    if (empresaCheck.rows.length === 0) {
+      return res.status(400).json({
+        message: 'La empresa a la que se quiere asignar la matriz no existe.',
+      });
+    }
+    const estado = estado_id ? await buscarEstado(estado_id) : null;
+    if (estado_id && !estado) {
+      return res.status(400).json({
+        message: 'El estado de la república seleccionado no existe.',
+      });
+    }
     // Si proviene de una matriz existente (cambio de versión), validar que la nueva versión sea mayor
     if (matriz_origen_id) {
       const originCheck = await pool.query(
@@ -38,14 +63,15 @@ router.post('/matriz/guardar', async (req, res) => {
       }
     }
     const insertQuery = `
-      INSERT INTO matriz (empresa_id, identificador, version_matriz, fecha_creacion, fecha_actualizacion)
-      VALUES ($1, $2, $3, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)
-      RETURNING id, empresa_id, identificador, version_matriz, fecha_creacion, fecha_actualizacion
+      INSERT INTO matriz (empresa_id, identificador, version_matriz, estado_id, fecha_creacion, fecha_actualizacion)
+      VALUES ($1, $2, $3, $4, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)
+      RETURNING id, empresa_id, identificador, version_matriz, estado_id, fecha_creacion, fecha_actualizacion
     `;
     const { rows } = await pool.query(insertQuery, [
       Number(empresa_id),
       String(identificador).trim(),
       parsedVersion,
+      estado?.id ?? null,
     ]);
     res.status(201).json({
       message: 'Matriz registrada exitosamente.',
@@ -255,10 +281,13 @@ router.get('/matrices', verificarToken, async (req, res) => {
            e.nombre_razon_social AS nombre_empresa,
            m.identificador,
            m.version_matriz,
+           m.estado_id,
+           es.nombre AS estado_nombre,
            m.fecha_creacion,
            m.fecha_actualizacion
          FROM matriz m
          LEFT JOIN empresas e ON e.id = m.empresa_id
+         LEFT JOIN estados es ON es.id = m.estado_id
          ORDER BY m.fecha_actualizacion DESC, m.id DESC`
       );
       return res.json(result.rows);
@@ -278,10 +307,13 @@ router.get('/matrices', verificarToken, async (req, res) => {
          e.nombre_razon_social AS nombre_empresa,
          m.identificador,
          m.version_matriz,
+         m.estado_id,
+         es.nombre AS estado_nombre,
          m.fecha_creacion,
          m.fecha_actualizacion
        FROM matriz m
        LEFT JOIN empresas e ON e.id = m.empresa_id
+       LEFT JOIN estados es ON es.id = m.estado_id
        WHERE m.empresa_id = $1
        ORDER BY m.fecha_actualizacion DESC, m.id DESC`,
       [targetEmpresaId]
@@ -304,7 +336,7 @@ router.get('/matrices', verificarToken, async (req, res) => {
  */
 router.put('/matriz/modificar/:id', verificarToken, async (req, res) => {
   const { id } = req.params;
-  const { empresa_id, identificador, version_matriz } = req.body;
+  const { empresa_id, identificador, version_matriz, estado_id } = req.body;
 
   if (!identificador || !String(identificador).trim()) {
     return res.status(400).json({
@@ -319,7 +351,7 @@ router.put('/matriz/modificar/:id', verificarToken, async (req, res) => {
 
     // 1. Verificar existencia de la matriz
     const existingResult = await pool.query(
-      'SELECT id, empresa_id, identificador, version_matriz FROM matriz WHERE id = $1',
+      'SELECT id, empresa_id, identificador, version_matriz, estado_id FROM matriz WHERE id = $1',
       [Number(id)]
     );
 
@@ -349,6 +381,19 @@ router.put('/matriz/modificar/:id', verificarToken, async (req, res) => {
       ? Number(empresa_id || currentMatriz.empresa_id)
       : Number(currentMatriz.empresa_id);
 
+    // Si no se envía estado_id se conserva el estado que ya tenía la matriz
+    let finalEstadoId = currentMatriz.estado_id;
+    if (estado_id) {
+      const estado = await buscarEstado(estado_id);
+      if (!estado) {
+        return res.status(400).json({
+          error: 'El estado de la república seleccionado no existe.',
+          message: 'El estado de la república seleccionado no existe.',
+        });
+      }
+      finalEstadoId = estado.id;
+    }
+
     const currentVersion = Number(currentMatriz.version_matriz) || 1;
     const requestedVersion =
       version_matriz !== undefined ? Number(version_matriz) : currentVersion;
@@ -365,14 +410,15 @@ router.put('/matriz/modificar/:id', verificarToken, async (req, res) => {
     // 4. Regla 2: Si el usuario incrementó la versión al actualizar, crear un nuevo registro para conservar la anterior
     if (requestedVersion > currentVersion) {
       const insertNewVersionQuery = `
-        INSERT INTO matriz (empresa_id, identificador, version_matriz, fecha_creacion, fecha_actualizacion)
-        VALUES ($1, $2, $3, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)
-        RETURNING id, empresa_id, identificador, version_matriz, fecha_creacion, fecha_actualizacion
+        INSERT INTO matriz (empresa_id, identificador, version_matriz, estado_id, fecha_creacion, fecha_actualizacion)
+        VALUES ($1, $2, $3, $4, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)
+        RETURNING id, empresa_id, identificador, version_matriz, estado_id, fecha_creacion, fecha_actualizacion
       `;
       const { rows: createdRows } = await pool.query(insertNewVersionQuery, [
         finalEmpresaId,
         String(identificador).trim(),
         requestedVersion,
+        finalEstadoId,
       ]);
       const msg = `Se creó la versión ${requestedVersion} como nuevo registro conservando la versión ${currentVersion}.`;
       return res.status(201).json({
@@ -390,14 +436,16 @@ router.put('/matriz/modificar/:id', verificarToken, async (req, res) => {
         empresa_id = $1,
         identificador = $2,
         version_matriz = $3,
+        estado_id = $4,
         fecha_actualizacion = CURRENT_TIMESTAMP
-      WHERE id = $4
-      RETURNING id, empresa_id, identificador, version_matriz, fecha_creacion, fecha_actualizacion
+      WHERE id = $5
+      RETURNING id, empresa_id, identificador, version_matriz, estado_id, fecha_creacion, fecha_actualizacion
     `;
     const { rows: updatedRows } = await pool.query(updateQuery, [
       finalEmpresaId,
       String(identificador).trim(),
       currentVersion,
+      finalEstadoId,
       Number(id),
     ]);
 

@@ -10,6 +10,8 @@ import Matriz from './routes/matriz.routes.js';
 import Usuario from './routes/usuario.routes.js';
 import Estandar from './routes/estandar.routes.js';
 import MatrizExcel from './routes/matriz_excel.routes.js';
+import Contexto from './routes/contexto.routes.js';
+import Plantilla from './routes/plantilla.routes.js';
 
 const app = express();
 const PORT = process.env.PORT || 4000;
@@ -21,7 +23,8 @@ app.use(cors({
   ],
   credentials: true
 }));
-app.use(express.json());
+// El límite por defecto (100 KB) no alcanza para guardar matrices o plantillas con muchos riesgos
+app.use(express.json({ limit: '10mb' }));
 
 app.get("/", (_, res) => {
   res.send("Server: OK");
@@ -39,6 +42,8 @@ app.use('/api', Matriz);
 app.use('/api', Usuario);
 app.use('/api', Estandar);
 app.use('/api', MatrizExcel);
+app.use('/api', Contexto);
+app.use('/api', Plantilla);
 
 
 //app.use('/seed', Seed);

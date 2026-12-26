@@ -46,6 +46,102 @@ function evaluateStageZone(probRaw, impRaw) {
   return { prob: numP, imp: numI, grado, zona, hasValue: true };
 }
 
+/**
+ * Agrega la hoja "Contexto": contexto registrado para el estado de la matriz
+ * y todas las noticias de ese estado.
+ */
+function agregarHojaContexto(workbook, { matriz, contextos, noticias, border }) {
+  const sheet = workbook.addWorksheet('Contexto');
+  sheet.columns = [
+    { key: 'a', width: 40 },
+    { key: 'b', width: 26 },
+    { key: 'c', width: 80 },
+    { key: 'd', width: 18 },
+    { key: 'e', width: 14 },
+  ];
+  const TOTAL_COLS = 5;
+
+  const fill = (argb) => ({
+    type: 'pattern',
+    pattern: 'solid',
+    fgColor: { argb },
+  });
+
+  const addBanner = (texto, { bg, size, height }) => {
+    const row = sheet.addRow([texto]);
+    sheet.mergeCells(row.number, 1, row.number, TOTAL_COLS);
+    row.height = height;
+    const cell = row.getCell(1);
+    cell.font = { name: 'Calibri', size, bold: true, color: { argb: 'FFFFFFFF' } };
+    cell.fill = fill(bg);
+    cell.alignment = { vertical: 'middle', horizontal: 'left', indent: 1 };
+  };
+
+  const addTable = (headers, rows, mensajeVacio) => {
+    const headerRow = sheet.addRow(headers);
+    headerRow.height = 24;
+    headerRow.eachCell((cell) => {
+      cell.font = { name: 'Calibri', size: 10, bold: true, color: { argb: 'FFFFFFFF' } };
+      cell.fill = fill('FF4338CA');
+      cell.alignment = { vertical: 'middle', horizontal: 'center', wrapText: true };
+      cell.border = border;
+    });
+
+    if (rows.length === 0) {
+      const row = sheet.addRow([mensajeVacio]);
+      sheet.mergeCells(row.number, 1, row.number, headers.length);
+      row.getCell(1).font = { name: 'Calibri', size: 10, italic: true, color: { argb: 'FF64748B' } };
+      row.getCell(1).border = border;
+      return;
+    }
+
+    // Sin altura fija: Excel ajusta cada fila al texto completo
+    rows.forEach((values, idx) => {
+      const row = sheet.addRow(values);
+      row.eachCell({ includeEmpty: true }, (cell, colNumber) => {
+        cell.font = { name: 'Calibri', size: 10, color: { argb: 'FF1E293B' } };
+        cell.fill = fill(idx % 2 === 0 ? 'FFFFFFFF' : 'FFF8FAFC');
+        cell.border = border;
+        cell.alignment = {
+          vertical: 'top',
+          horizontal: colNumber > 3 ? 'center' : 'left',
+          wrapText: true,
+        };
+      });
+    });
+  };
+
+  const estadoNombre = matriz.estado_nombre || 'Sin estado asignado';
+
+  addBanner(`CONTEXTO POR ESTADO DE LA REPÚBLICA: ${estadoNombre.toUpperCase()}`, {
+    bg: 'FF0F172A',
+    size: 14,
+    height: 32,
+  });
+  if (matriz.estado_id && !matriz.matriz_estado_id) {
+    const nota = sheet.addRow([
+      'La matriz no tiene un estado asignado; se utilizó el estado registrado de la empresa.',
+    ]);
+    nota.getCell(1).font = { name: 'Calibri', size: 10, italic: true, color: { argb: 'FF9A3412' } };
+  }
+  sheet.addRow([]);
+
+  addBanner('CONTEXTO', { bg: 'FF3730A3', size: 11, height: 24 });
+  addTable(
+    ['ESTADO', 'ÁREA', 'CONTEXTO'],
+    contextos.map((c) => [estadoNombre, c.area, c.contexto]),
+    'No hay contexto registrado para este estado.'
+  );
+  sheet.addRow([]);
+
+  addBanner('NOTICIAS', { bg: 'FF3730A3', size: 11, height: 24 });
+  addTable(
+    ['NOTICIA', 'ÁREA', 'TEXTO', 'ESTÁNDAR', 'FECHA'],
+    noticias.map((n) => [n.nombre, n.area, n.texto, n.codigo_estandar, n.fecha]),
+    'No hay noticias registradas para este estado.'
+  );
+}
+
 router.get('/matriz/exportar-excel/:id', async (req, res) => {
   const { id } = req.params;
   try {
@@ -60,11 +156,13 @@ router.get('/matriz/exportar-excel/:id', async (req, res) => {
          e.nombre_razon_social,
          e.rfc,
          e.sector,
+         m.estado_id AS matriz_estado_id,
+         est.id AS estado_id,
          est.nombre AS estado_nombre,
          md.datos
        FROM matriz m
        LEFT JOIN empresas e ON m.empresa_id = e.id
-       LEFT JOIN estados est ON e.estado_id = est.id
+       LEFT JOIN estados est ON est.id = COALESCE(m.estado_id, e.estado_id)
        LEFT JOIN LATERAL (
          SELECT datos
          FROM matriz_datos
@@ -917,6 +1015,36 @@ router.get('/matriz/exportar-excel/:id', async (req, res) => {
       };
       cellPond.alignment = { vertical: 'middle', horizontal: 'center' };
       cellPond.border = boxBorder;
+    });
+
+    // =========================================================================
+    // PÁGINA 4: CONTEXTO Y NOTICIAS DEL ESTADO DE LA MATRIZ
+    // =========================================================================
+    const contextosResult = await pool.query(
+      `SELECT area, contexto
+       FROM contexto_estado
+       WHERE estado_id = $1
+       ORDER BY area ASC, id ASC`,
+      [matriz.estado_id]
+    );
+    const noticiasResult = await pool.query(
+      `SELECT
+         n.nombre,
+         n.area,
+         n.texto,
+         TO_CHAR(n.fecha, 'DD/MM/YYYY') AS fecha,
+         COALESCE(e.codigo_estandar, n.codigo_estandar, 'General') AS codigo_estandar
+       FROM noticias n
+       LEFT JOIN estandar e ON n.estandar_id = e.id
+       WHERE n.estado_id = $1
+       ORDER BY n.fecha DESC, n.id DESC`,
+      [matriz.estado_id]
+    );
+    agregarHojaContexto(workbook, {
+      matriz,
+      contextos: contextosResult.rows,
+      noticias: noticiasResult.rows,
+      border: thinBorder,
     });
 
     res.setHeader(
