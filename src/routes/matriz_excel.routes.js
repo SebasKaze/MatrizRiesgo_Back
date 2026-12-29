@@ -974,8 +974,8 @@ router.get('/matriz/exportar-excel/:id', async (req, res) => {
     // Filas de la tabla de categorización de Tipo de Riesgo
     const categoriasTipoRiesgo = [
       { tipo: 'MARGINAL', ponderacion: '1 A 2', bgColor: 'FF70AD47' },
-      { tipo: 'APRECIABLE', ponderacion: '3 a 8', bgColor: 'FFFFFF00' },
-      { tipo: 'IMPORTANTE', ponderacion: '9 a 14', bgColor: 'FFFF6600' },
+      { tipo: 'APRECIABLE', ponderacion: '3 a 7', bgColor: 'FFFFFF00' },
+      { tipo: 'IMPORTANTE', ponderacion: '8 a 14', bgColor: 'FFFF6600' },
       { tipo: 'MUY GRAVE', ponderacion: '15 a 25', bgColor: 'FFFF0000' },
     ];
 
